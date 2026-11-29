@@ -110,7 +110,10 @@ operator,threshold,live_value,distance,result,active,close_call,outcome` (leaves
 
 ## 3. Indicators / math (calculations.py)
 
-- **RSI window for ALL NUTS conditions = 10.** RSI uses **Wilder's Smoothing** (matches
+- **RSI window = 10 for every NUTS condition except ONE: Frontrunners rule 9 (QQQ < 30 → TECL) reads RSI(12)**
+  (28 Nov 2026, his yes: he moved live Main's QQQ dip rule to RSI(12) by hand on 24 Nov; rule 2, QQQ > 79, stays on
+  RSI(10)). A rule's own window is the optional `"window"` in `NODE_DEFS`; test `backend/test_frontrunner_windows.py`.
+  The indicator table's `rsi_10` column stays RSI(10) for every ticker (nuts-radar's 5 AM market check compares it). RSI uses **Wilder's Smoothing** (matches
   TradingView/Barchart/ThinkorSwim). Seed = SMA of first `window` gains/losses; then
   `avg = (prev_avg*(window-1) + current)/window`. `avg_down == 0 → RSI = 100`.
 - **Unit test is window=9 on a fixed 10-price series → 73.3333** (a seed-only case: 9 diffs
@@ -129,8 +132,8 @@ operator,threshold,live_value,distance,result,active,close_call,outcome` (leaves
 
 ### Tree thresholds (single source of truth = each tree's `THRESHOLDS` dict)
 
-- **Frontrunners** RSI(10): SPY>80→UVXY; QQQ>79→VIXY; VTV>79→VIXY; **VOX>84**→VIXY (note
-  84, not 79); XLK>79→VIXY; XLP>75→VIXY; XLF>80→VIXY; SOXX<30→SOXL; QQQ<30→TECL;
+- **Frontrunners** RSI(10), rule 9 on RSI(12): SPY>80→UVXY; QQQ>79→VIXY; VTV>79→VIXY; **VOX>84**→VIXY (note
+  84, not 79); XLK>79→VIXY; XLP>75→VIXY; XLF>80→VIXY; SOXX<30→SOXL; QQQ RSI(12)<30→TECL;
   SPY<30→UPRO. Else → FTLT.
 - **FTLT**: gate SPY vs MA(200). Bull: TQQQ RSI>79→UVXY; else SPXL RSI>80→UVXY; else TQQQ.
   Bear: TQQQ RSI<31→TECL; else SPY RSI<30→UPRO; else TQQQ<MA(20)→rsi_filter(SQQQ,TLT);

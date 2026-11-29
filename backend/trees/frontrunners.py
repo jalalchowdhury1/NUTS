@@ -5,7 +5,7 @@ Traverse top-to-bottom. First TRUE condition fires immediately.
 If no condition fires → FTLT branch takes over (fired=False).
 
 All thresholds are defined in THRESHOLDS — never hardcoded inline.
-RSI window = 10 everywhere.
+RSI window = 10, except rule 9 (QQQ dip) = 12: live Main since his 24 Nov 2026 edit.
 """
 
 import sys
@@ -50,7 +50,7 @@ NODE_DEFS = [
     {"id": "fr_node_6",  "ticker": "XLP",  "operator": ">", "threshold_key": "XLP_RSI_HIGH",  "outcome": "VIXY"},
     {"id": "fr_node_7",  "ticker": "XLF",  "operator": ">", "threshold_key": "XLF_RSI_HIGH",  "outcome": "VIXY"},
     {"id": "fr_node_8",  "ticker": "SOXX", "operator": "<", "threshold_key": "SOXX_RSI_LOW",  "outcome": "SOXL"},
-    {"id": "fr_node_9",  "ticker": "QQQ",  "operator": "<", "threshold_key": "QQQ_RSI_LOW",   "outcome": "TECL"},
+    {"id": "fr_node_9",  "ticker": "QQQ",  "operator": "<", "threshold_key": "QQQ_RSI_LOW",   "outcome": "TECL", "window": 12},
     {"id": "fr_node_10", "ticker": "SPY",  "operator": "<", "threshold_key": "SPY_RSI_LOW",   "outcome": "UPRO"},
 ]
 
@@ -105,7 +105,8 @@ def evaluate_frontrunners(prices_dict: dict) -> dict:
         ticker = nd["ticker"]
         threshold = THRESHOLDS[nd["threshold_key"]]
         operator = nd["operator"]
-        live_rsi = rsi_cache[ticker]
+        w = nd.get("window", window)   # rule 9 reads RSI(12)
+        live_rsi = rsi_cache[ticker] if w == window else calculate_rsi_sma(prices_dict[ticker], w)
         distance = live_rsi - threshold
         cond_result = _eval_op(live_rsi, operator, threshold)
 
@@ -113,10 +114,10 @@ def evaluate_frontrunners(prices_dict: dict) -> dict:
 
         node = {
             "id": nd["id"],
-            "label": f"{ticker} RSI({window}) {operator} {threshold}",
+            "label": f"{ticker} RSI({w}) {operator} {threshold}",
             "ticker": ticker,
             "indicator": "RSI",
-            "window": window,
+            "window": w,
             "operator": operator,
             "threshold": threshold,
             "live_value": round(live_rsi, 2),
