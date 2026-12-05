@@ -2,5 +2,6 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "framework": "vite",
+  "redirects": [{ "source": "/", "missing": [{ "type": "query", "key": "old" }], "destination": "https://algos-jalal.vercel.app/#signal", "permanent": false }],
   "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
 }

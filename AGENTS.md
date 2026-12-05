@@ -191,6 +191,9 @@ cd backend
 It then prints the API Gateway URL (`Name=='nuts-visualizer-api'`).
 
 ### Deploy — frontend
+Since 5 Dec 2026 `frontend/vercel.json` redirects `/` to `https://algos-jalal.vercel.app/#signal` (Algos is his one algo site; its
+Signal room shows this page's cards from the same `/evaluate`). `/?old=1` still opens this site, and the fleet row `NUTS (visualizer
+site)` probes that address. The backend and `/evaluate` are untouched. To undo: delete the `redirects` line and push.
 Vercel auto-builds from the repo (`vercel.json`: `npm run build` → `dist`, SPA rewrite).
 Set **`VITE_API_URL`** in Vercel env vars to the API Gateway base URL.
 
