@@ -40,6 +40,7 @@ ALL_TICKERS = [
 ]
 
 MIN_ROWS = 60
+SERIES = {}   # ticker -> last dated S3 series loaded (tape.py replays official closes from it)
 
 _ET = pytz.timezone("America/New_York")
 _MARKET_OPEN        = dtime(9, 30)
@@ -165,6 +166,7 @@ def download_ticker(ticker: str) -> tuple:
     """
     from data_manager import load_historical
     series = load_historical(ticker)   # raises FileNotFoundError if missing
+    SERIES[ticker] = series
 
     prices = np.array(series.values, dtype=float)
     prices = prices[~np.isnan(prices)]

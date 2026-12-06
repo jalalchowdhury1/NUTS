@@ -79,6 +79,7 @@ cp calculations.py     lambda_package/
 cp data_fetcher.py     lambda_package/
 cp data_manager.py     lambda_package/
 cp state_manager.py    lambda_package/
+cp tape.py             lambda_package/
 
 # Copy trees package
 cp trees/__init__.py   lambda_package/trees/

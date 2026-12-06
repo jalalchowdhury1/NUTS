@@ -15,7 +15,8 @@ import traceback
 from datetime import datetime, timezone
 
 from calculations import run_unit_test, calculate_rsi_sma, moving_average_price, current_price, cumulative_return, max_drawdown
-from data_fetcher import download_all_tickers
+from data_fetcher import download_all_tickers, SERIES
+import tape
 from state_manager import read_state, write_state, _NumpyEncoder
 from trees.frontrunners import evaluate_frontrunners
 from trees.ftlt import evaluate_ftlt
@@ -126,6 +127,14 @@ def handle_evaluate(force: bool = False) -> dict:
         "download_errors": download_errors,
         "unit_test": unit,
     }
+
+    # Step 7b — additive fields (book, node prev/move, tape, closes). Each piece is
+    # wrapped inside tape.enrich: a failure drops that field, never this response.
+    try:
+        tape.enrich(payload, prices_dict, data_quality,
+                    {t: SERIES[t] for t in prices_dict if t in SERIES})
+    except Exception as exc:
+        print(f"[evaluate] tape.enrich skipped: {exc!r}")
 
     # Step 8 — cache and return
     saved = write_state(payload)
@@ -265,6 +274,8 @@ def lambda_handler(event, context):
         return handle_scheduled_compute()
     if action == "update_prices":
         return handle_scheduled_update_prices()
+    if action == "backfill_closes":
+        return tape.backfill_closes()
 
     # ── API Gateway HTTP API ──────────────────────────────────────────────────
 

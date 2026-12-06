@@ -70,6 +70,7 @@ the header when Frontrunners didn't fire.
    │ lambda_handler(event):                                                         │
    │   action=="compute"        → handle_scheduled_compute → handle_evaluate(force) │
    │   action=="update_prices"  → handle_scheduled_update_prices                    │
+   │   action=="backfill_closes"→ tape.backfill_closes (≤40 closes replayed / call)  │
    │   else (API Gateway HTTP)  → route by path:                                    │
    │      GET /test-rsi   → run_unit_test                                           │
    │      GET /evaluate   → handle_evaluate (cached ≤60min unless ?force=true)      │
@@ -97,6 +98,27 @@ Each tree object: `{fired, result, active_path:[node_ids], nodes:[...]}` (BlackS
 adds `sub_results:{bs,nma,nmb}`). Every node carries `id,label,ticker,indicator,window,
 operator,threshold,live_value,distance,result,active,close_call,outcome` (leaves set
 `is_leaf:true`; MA gates add `display_type:"ma_gate"`, `ma_value`, `price_value`).
+
+**Additive fields (6 Dec 2026, `backend/tape.py`; old cached payloads lack them, so readers treat all as optional):**
+- `book`: `[{ticker, pct}]` summing to 100. Frontrunners fired → one row at 100; else FTLT 50 + BlackSwan 50,
+  a split BlackSwan (`"BIL/TQQQ"`) is 25/25, the same ticker merges. `book_text`: `final_result` when Frontrunners
+  fired, else `final_result + " + " + blackswan.result` (the text the Algos site builds).
+- every non-leaf node: `prev_value` / `prev_distance` (indicator one bar earlier, same sign as `distance`, same
+  rounding as the tree) and `move`: `{ticker, pct, now_pct, days, of, base}` or null. `pct` = % move of the node's
+  own ticker from `base` that flips the node's result, all else fixed (`base` = `prev_close` while today's live bar
+  is in, 09:30–16:00 ET; else `last_close` = next session, `now_pct` 0). `days`/`of` = how many of the last `of`
+  (≤252) daily moves were at least that big that way. No crossing within ±25% → `pct:null, beyond:25`. Null for
+  the two-ticker compare nodes (`COMPARE` in tape.py, except `nma4b`, which is all SPY) and whenever a self-check
+  fails: (a) the own indicator must reproduce `live_value`/`threshold`/`result`, (b) the own function must show the
+  flip just past `pct` and no flip just before it. RSI re-prices the last bar from a Wilder state (exactness checked
+  against `calculate_rsi_sma` on every run) so the search stays ~1.5 s on Lambda.
+- `tape`: `{date, reads:[{t:"HH:MM", text, book, source}]}`: one read per ET minute from every fresh evaluation on
+  a weekday 09:30–16:00 ET with today's SPY live bar in. Returns the latest day that has reads (weekend = Friday);
+  `{date:null, reads:[]}` before the first read.
+- `closes`: last 130 finished trading days, oldest first: `{d, text, book, source, at_344}` = the three trees on
+  that day's official S3 closes (history cut at `d`, no live bar); `at_344` = last tape read ≤ 15:50 ET that day
+  (null before recording began, 6 Dec 2026). Each fresh evaluation adds ≤3 missing days; `{"action":"backfill_closes"}`
+  adds ≤40 per call (~19 s), returns `{added,total,remaining}`: call until `remaining` is 0.
 
 ### Caching
 
@@ -186,7 +208,7 @@ cd backend
                              # pytz/requests, manylinux2014_x86_64, py3.10), then prints
                              # the update-function-configuration command to attach it
 ```
-`deploy.sh` copies only the 5 top-level modules + the `trees/` package into the zip;
+`deploy.sh` copies only the 6 top-level modules (incl. `tape.py`) + the `trees/` package into the zip;
 **dependencies live in a separate Lambda Layer** (`nuts-visualizer-deps`), not in the zip.
 It then prints the API Gateway URL (`Name=='nuts-visualizer-api'`).
 
@@ -211,6 +233,8 @@ currently stale and will not import cleanly** — its top import block does
 dependent tests can't run. It also references FTLT label `TQQQ RSI(10) > 75` where the code
 now uses `> 79`. Treat it as **documentation of intent, not a passing gate** until fixed.
 The real correctness gate is `run_unit_test()` (RSI = 73.3333), wired into `/evaluate`.
+`python backend/test_tape_moves.py` covers the additive fields (book, `move` vs a brute-force own-function scan,
+tape, closes) on synthetic data with a fake clock and local storage (`NUTS_TAPE_DIR`).
 
 ---
 
@@ -223,7 +247,8 @@ The real correctness gate is `run_unit_test()` (RSI = 73.3333), wired into `/eva
 - AWS credentials — standard boto3 credential chain (Lambda execution role in prod, local
   profile in dev). The role needs the S3 policy in `nuts_s3_policy.json`.
 - **S3 layout** (`nuts-algo-data`): `historical/{TICKER}_prices.csv` (CSV `date,close`),
-  `cache/latest_evaluation.json` (the last `/evaluate` result).
+  `cache/latest_evaluation.json` (the last `/evaluate` result), `tape/YYYY-MM-DD.json` (that ET day's reads),
+  `tape/latest.json` (copy of the newest day's tape, so no ListBucket is needed), `tape/closes.json` (130 rows).
 
 ### ⚠️ LEAKED API KEYS — OWNER ACTION REQUIRED
 `backend/data_fetcher.py` **previously hardcoded** a Finnhub key and a Polygon key in
@@ -332,6 +357,9 @@ compromised.** Owner must:
     run), so the 13:05 UTC `compute` re-runs `update_prices` first (`_morning_slot`; test
     `backend/test_morning_catchup.py`). Keep it. After a manual `update_prices`, also invoke
     `compute`, or `/evaluate` serves the old cache for up to 60 min.
+16. **Additive fields, each wrapped, never break /evaluate** (6 Dec 2026). `tape.enrich` runs each new block
+    (book, node fields, tape, closes) in its own try: a failure drops that field and logs one `[tape]` line; the
+    old payload still ships. Each run logs `[tape] enrich ms {...}`. Never change an existing key for them.
 
 ---
 
@@ -359,7 +387,7 @@ compromised.** Owner must:
 
 ### backend/
 - `lambda_function.py` — Lambda entry + API Gateway routing (`/test-rsi`, `/evaluate`),
-  EventBridge action dispatch (`compute`, `update_prices`), final-signal logic,
+  EventBridge action dispatch (`compute`, `update_prices`, `backfill_closes`), final-signal logic,
   `_build_indicators` (the frontend table), local `__main__` runner.
 - `calculations.py` — RSI (Wilder), MA, current price, cumulative return, max drawdown,
   `rsi_filter` (highest RSI wins), and the canonical `run_unit_test` (73.3333).
@@ -368,6 +396,8 @@ compromised.** Owner must:
   Reads `FINNHUB_KEY`/`POLYGON_KEY` from env (old hardcoded keys removed; rotate + set env).
 - `data_manager.py` — all S3 historical-CSV I/O: `load_historical`, `update_daily`
   (yfinance→Stooq, idempotent), `get_prices`. Bucket `nuts-algo-data`, prefix `historical`.
+- `tape.py` — additive `/evaluate` fields: `book`/`book_text`, node `prev_value`/`prev_distance`/`move`,
+  `tape`, `closes`, and the `backfill_closes` action (see §2).
 - `state_manager.py` — `read_state`/`write_state` cache (S3 in Lambda, local file in dev),
   60-min TTL, `_NumpyEncoder`.
 - `trees/frontrunners.py` — Branch 1 (10-node flat chain, first TRUE wins).
