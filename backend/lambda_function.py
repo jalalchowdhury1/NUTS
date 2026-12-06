@@ -63,7 +63,7 @@ def handle_test_rsi() -> dict:
 # /evaluate
 # ─────────────────────────────────────────────────────────────────────────────
 
-def handle_evaluate(force: bool = False) -> dict:
+def handle_evaluate(force: bool = False, record: bool = False) -> dict:
     # Step 1 — unit test MUST pass before live data
     unit = run_unit_test()
     if not unit["pass"]:
@@ -131,8 +131,10 @@ def handle_evaluate(force: bool = False) -> dict:
     # Step 7b — additive fields (book, node prev/move, tape, closes). Each piece is
     # wrapped inside tape.enrich: a failure drops that field, never this response.
     try:
+        # record=True only from the scheduled compute (EventBridge + the Mac's 15:44 job):
+        # a public GET, even ?force=true, never writes a tape read or closes.
         tape.enrich(payload, prices_dict, data_quality,
-                    {t: SERIES[t] for t in prices_dict if t in SERIES})
+                    {t: SERIES[t] for t in prices_dict if t in SERIES}, record=record)
     except Exception as exc:
         print(f"[evaluate] tape.enrich skipped: {exc!r}")
 
@@ -224,7 +226,7 @@ def handle_scheduled_compute() -> dict:
     # update so update_daily's 0.2% reload catches it before the open (~27 s).
     if _morning_slot(datetime.now(timezone.utc)):
         print(f"[lambda_handler] morning catch-up: {handle_scheduled_update_prices()}")
-    response = handle_evaluate(force=True)
+    response = handle_evaluate(force=True, record=True)
     status = "ok" if response["statusCode"] == 200 else "error"
     print(f"[lambda_handler] Scheduled compute finished — status={status}")
     return {"status": status, "statusCode": response["statusCode"]}

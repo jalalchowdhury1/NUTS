@@ -31,7 +31,11 @@ _IS_LAMBDA = bool(os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
 LOCAL_DIR = os.environ.get("NUTS_TAPE_DIR", "./nuts_tape_local")
 
 CLOSES_KEEP = 130
-AT_344_CUTOFF = "15:50"
+REPLAY_NEWEST = 5      # each fill re-replays the newest stored days (late dividends / revised closes)
+# Every series the three trees read (a replay day needs a bar dated that day in each).
+TREE_TICKERS = ["SPY", "QQQ", "VTV", "VOX", "XLK", "XLP", "XLF", "SOXX", "TQQQ", "SPXL",
+                "SQQQ", "TLT", "SH", "TMF", "BND", "BIL", "IEF", "VIXY"]
+AT_344_FROM, AT_344_TO = "15:40", "15:45"
 MOVE_RANGE = 25.0          # +-% searched for a flip
 DECIMALS = {"frontrunners": 2, "ftlt": 2, "blackswan": 4}   # each tree's own rounding
 ROUND_2 = {"gate_tqqq_rsi"}   # BlackSwan's hand-built gate rounds to 2, not 4
@@ -53,6 +57,17 @@ COMPARE = {
 
 def _now_et():
     return datetime.now(EASTERN)
+
+
+# 1:00 pm ET closes: the same list the Algos dashboard uses,
+# copied from ~/PycharmProjects/algos/lib/marketClock.js (EARLY_CLOSES). Keep the two in sync.
+EARLY_CLOSES = {"2026-11-27", "2026-12-24", "2027-11-26", "2028-07-03", "2028-11-24"}
+
+
+def _session_open(now):
+    """Weekday, 09:30 to the close (13:00 on an early-close day, else 16:00) ET."""
+    close = dtime(13, 0) if now.strftime("%Y-%m-%d") in EARLY_CLOSES else dtime(16, 0)
+    return now.weekday() < 5 and dtime(9, 30) <= now.time() < close
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -176,8 +191,10 @@ def _solve_move(node, base_series, start, ref, fast=None):
 
     base = base_series[-1]
     lo_p, hi_p = base * (1 - MOVE_RANGE / 100), base * (1 + MOVE_RANGE / 100)
-    if not (lo_p <= start <= hi_p) or res(start) != ref:
+    if not (lo_p <= start <= hi_p):
         return "bad"
+    if res(start) != ref:
+        return "flat"       # the re-priced bar at `start` already flips it (next-session window roll)
     step = base * 0.0025
     best = None
     for dirn in (1, -1):
@@ -254,11 +271,16 @@ def _node_extras(node, prices_dict, live, dec, memo):
                 return out
 
         flip = _solve_move(node, base_series, start, node["result"], fast)
-        if flip == "bad":
-            print(f"[tape] move {node['id']}: current state not reproducible on the re-priced bar")
-            return out
         rets = np.diff(base_series) / base_series[:-1] * 100
         rets = rets[-252:]
+        if flip == "flat" and not is_live:
+            # After hours: a flat next session already flips it (the look-back window rolls).
+            out["move"] = {"ticker": t, "pct": None, "flat": True, "base": "last_close",
+                           "days": None, "of": int(len(rets))}
+            return out
+        if flip in ("bad", "flat"):
+            print(f"[tape] move {node['id']}: current state not reproducible on the re-priced bar")
+            return out
         mv = {"ticker": t, "pct": None, "now_pct": round(now_pct, 2), "days": None,
               "of": int(len(rets)), "base": "prev_close" if is_live else "last_close"}
         if flip is None:
@@ -266,7 +288,7 @@ def _node_extras(node, prices_dict, live, dec, memo):
             out["move"] = mv
             return out
         pct = round((flip / base - 1) * 100, 2)
-        dirn = 1 if pct > now_pct else -1
+        dirn = 1 if flip > start else -1     # the side the day's return must end on to flip it
         # (b) own function on the real series: just past the shown pct it has flipped,
         #     just before it (on the current side) it has not.
         def own(pc):
@@ -280,10 +302,8 @@ def _node_extras(node, prices_dict, live, dec, memo):
             print(f"[tape] move {node['id']}: self-check (b) flipped before {pct}")
             return out
         mv["pct"] = pct
-        if pct > 0:
-            mv["days"] = int((rets >= pct).sum())
-        elif pct < 0:
-            mv["days"] = int((rets <= pct).sum())
+        mv["dir"] = "up" if dirn > 0 else "down"     # day return must end >= pct (up) / <= pct (down)
+        mv["days"] = int((rets >= pct).sum() if dirn > 0 else (rets <= pct).sum())
         out["move"] = mv
     except Exception as exc:
         print(f"[tape] move {node['id']}: {exc}")
@@ -293,10 +313,11 @@ def _node_extras(node, prices_dict, live, dec, memo):
 def add_node_fields(payload, prices_dict, data_quality, now=None):
     now = now or _now_et()
     today = now.strftime("%Y-%m-%d")
-    open_now = now.weekday() < 5 and dtime(9, 30) <= now.time() < dtime(16, 0)
+    open_now = _session_open(now)
 
     def live(t):
         return open_now and (data_quality.get(t) or {}).get("last_date") == today
+    session_live = live("SPY")
 
     cache = {}
 
@@ -310,20 +331,26 @@ def add_node_fields(payload, prices_dict, data_quality, now=None):
             if node.get("is_leaf") or not node.get("ticker"):
                 continue
             dec = 2 if node["id"] in ROUND_2 else DECIMALS[tree]
-            node.update(_node_extras(node, prices_dict, live, dec, memo))
+            extras = _node_extras(node, prices_dict, live, dec, memo)
+            # A ticker whose live fetch failed mid-session sits a bar behind: its "one bar
+            # earlier" would be two closes back, so send no comparison at all.
+            used = [node["ticker"]] + ([COMPARE[node["id"]][0]] if node["id"] in COMPARE else [])
+            if session_live and not all(live(x) for x in used):
+                extras["prev_value"] = extras["prev_distance"] = None
+            node.update(extras)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Tape
 # ─────────────────────────────────────────────────────────────────────────────
 
-def update_tape(payload, data_quality, now=None):
-    """Append this fresh read when the market is open and a live bar exists; return the
-    tape of the most recent day that has reads."""
+def update_tape(payload, data_quality, now=None, record=True):
+    """Append this read (record=True: scheduled compute only) when the session is open and a
+    live bar exists; return the tape of the most recent day that has reads."""
     now = now or _now_et()
     today = now.strftime("%Y-%m-%d")
     spy_day = (data_quality.get("SPY") or {}).get("last_date")
-    if now.weekday() < 5 and dtime(9, 30) <= now.time() < dtime(16, 0) and spy_day == today:
+    if record and _session_open(now) and spy_day == today:
         key = f"tape/{today}.json"
         tape = _get(key) or {"date": today, "reads": []}
         t = now.strftime("%H:%M")
@@ -342,10 +369,13 @@ def update_tape(payload, data_quality, now=None):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _at_344(day):
+    """The last read taken 15:40-15:45 ET (Composer trades ~15:46); null on early-close days."""
+    if day in EARLY_CLOSES:
+        return None
     tape = _get(f"tape/{day}.json")
     if not tape:
         return None
-    reads = [r for r in tape.get("reads", []) if r["t"] <= AT_344_CUTOFF]
+    reads = [r for r in tape.get("reads", []) if AT_344_FROM <= r["t"] <= AT_344_TO]
     if not reads:
         return None
     r = reads[-1]
@@ -357,6 +387,9 @@ def replay_close(series_map, day):
     from trees.frontrunners import evaluate_frontrunners
     from trees.ftlt import evaluate_ftlt
     from trees.blackswan import evaluate_blackswan
+    missing = [t for t in TREE_TICKERS if t not in series_map or day not in series_map[t].index]
+    if missing:
+        raise ValueError(f"no bar dated {day} for {missing}")
     pd_ = {}
     for t, s in series_map.items():
         k = int(np.searchsorted(s.index.values, day, side="right"))
@@ -372,17 +405,24 @@ def fill_closes(series_map, max_days, budget_s, now=None):
     now = now or _now_et()
     today = now.strftime("%Y-%m-%d")
     days = [d for d in series_map["SPY"].index if d < today][-CLOSES_KEEP:]
-    rows = {r["d"]: r for r in (_get("tape/closes.json") or [])}
+    stored = _get("tape/closes.json")      # raises on a real read error: then nothing is written
+    if stored is None:                     # missing (or AccessDenied, which is how S3 says missing
+        max_days, budget_s = CLOSES_KEEP, max(budget_s, 80)   # without ListBucket): heal it whole
+    rows = {r["d"]: r for r in (stored or [])}
     missing = [d for d in reversed(days) if d not in rows]
+    redo = [d for d in reversed(days) if d in rows][:REPLAY_NEWEST]
     t0, added = time.time(), 0
-    for d in missing[:max_days]:
+    for d in redo + missing[:max_days]:
         if time.time() - t0 > budget_s:
             break
         try:
-            rows[d] = replay_close(series_map, d)
-            added += 1
+            row = replay_close(series_map, d)
+            if d in rows:
+                row["at_344"] = rows[d].get("at_344")       # a stored row's at_344 stays as it is
+            added += rows.get(d) != row
+            rows[d] = row
         except Exception as exc:
-            print(f"[tape] close replay {d} failed: {exc}")
+            print(f"[tape] close replay {d} skipped: {exc}")
     out = [rows[d] for d in days if d in rows]
     if added:
         _put("tape/closes.json", out)
@@ -415,19 +455,21 @@ def _step(name, fn):
     _MS[name] = int((time.time() - t0) * 1000)
 
 
-def enrich(payload, prices_dict, data_quality, series_map=None):
-    """Add book, book_text, node fields, tape, closes in place. Never raises."""
+def enrich(payload, prices_dict, data_quality, series_map=None, record=False):
+    """Add book, book_text, node fields, tape, closes in place. Never raises. Only
+    record=True (the scheduled compute) writes a tape read or closes; others just read."""
     def _book():
         payload["book"], payload["book_text"], _ = book_of(
             payload["frontrunners"], payload["ftlt"], payload["blackswan"])
     _step("book", _book)
     _step("nodes", lambda: add_node_fields(payload, prices_dict, data_quality))
     if "book" in payload:
-        _step("tape", lambda: payload.__setitem__("tape", update_tape(payload, data_quality)))
+        _step("tape", lambda: payload.__setitem__(
+            "tape", update_tape(payload, data_quality, record=record)))
 
     def _closes():
-        if series_map and "SPY" in series_map:
-            payload["closes"] = fill_closes(series_map, 3, 4)[0]
+        if record and series_map and "SPY" in series_map:
+            payload["closes"] = fill_closes(series_map, 3, 8)[0]
         else:
             payload["closes"] = _get("tape/closes.json") or []
     _step("closes", _closes)

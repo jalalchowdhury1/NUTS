@@ -106,19 +106,27 @@ operator,threshold,live_value,distance,result,active,close_call,outcome` (leaves
 - every non-leaf node: `prev_value` / `prev_distance` (indicator one bar earlier, same sign as `distance`, same
   rounding as the tree) and `move`: `{ticker, pct, now_pct, days, of, base}` or null. `pct` = % move of the node's
   own ticker from `base` that flips the node's result, all else fixed (`base` = `prev_close` while today's live bar
-  is in, 09:30–16:00 ET; else `last_close` = next session, `now_pct` 0). `days`/`of` = how many of the last `of`
-  (≤252) daily moves were at least that big that way. No crossing within ±25% → `pct:null, beyond:25`. Null for
+  is in, 09:30 to the close (13:00 on `EARLY_CLOSES` days, copied from algos `lib/marketClock.js`); else
+  `last_close` = next session, `now_pct` 0). `dir` = `up` (the day's return must end ≥ `pct`) or `down` (≤ `pct`);
+  `days`/`of` = how many of the last `of` (≤252) daily returns were on that side. No crossing within ±25% →
+  `pct:null, beyond:25`. After hours, a node that flips on a FLAT next session (its window rolls) →
+  `{ticker, pct:null, flat:true, base:"last_close", days:null, of}`. A ticker whose live fetch failed mid-session
+  gets `prev_value`/`prev_distance` null (it sits a bar behind). Null `move` for
   the two-ticker compare nodes (`COMPARE` in tape.py, except `nma4b`, which is all SPY) and whenever a self-check
   fails: (a) the own indicator must reproduce `live_value`/`threshold`/`result`, (b) the own function must show the
   flip just past `pct` and no flip just before it. RSI re-prices the last bar from a Wilder state (exactness checked
   against `calculate_rsi_sma` on every run) so the search stays ~1.5 s on Lambda.
-- `tape`: `{date, reads:[{t:"HH:MM", text, book, source}]}`: one read per ET minute from every fresh evaluation on
-  a weekday 09:30–16:00 ET with today's SPY live bar in. Returns the latest day that has reads (weekend = Friday);
+- `tape`: `{date, reads:[{t:"HH:MM", text, book, source}]}`: one read per ET minute, written ONLY by the scheduled
+  `{"action":"compute"}` (EventBridge + the Mac's 15:44 launchd job; `handle_evaluate(record=True)`), during the
+  session (to 13:00 on early-close days) with today's SPY live bar in. A public GET, even `?force=true`, only reads. Returns the latest day that has reads (weekend = Friday);
   `{date:null, reads:[]}` before the first read.
 - `closes`: last 130 finished trading days, oldest first: `{d, text, book, source, at_344}` = the three trees on
-  that day's official S3 closes (history cut at `d`, no live bar); `at_344` = last tape read ≤ 15:50 ET that day
-  (null before recording began, 6 Dec 2026). Each fresh evaluation adds ≤3 missing days; `{"action":"backfill_closes"}`
-  adds ≤40 per call (~19 s), returns `{added,total,remaining}`: call until `remaining` is 0.
+  that day's official S3 closes (history cut at `d`, no live bar; a day is skipped unless every series the trees
+  read has a bar dated `d`); `at_344` = last tape read with 15:40 ≤ t ≤ 15:45 ET (null on early-close days and
+  before recording began, 6 Dec 2026). Each scheduled compute re-replays the newest 5 stored days (late dividends,
+  revised closes; `at_344` kept) and adds ≤3 missing; a missing `closes.json` (or AccessDenied, which is how S3
+  reports missing without ListBucket) is rebuilt whole in that fill; any other read error writes nothing.
+  `{"action":"backfill_closes"}` adds ≤40 per call (~19 s), returns `{added,total,remaining}` (`added` = rows changed).
 
 ### Caching
 
