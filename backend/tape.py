@@ -318,6 +318,11 @@ def add_node_fields(payload, prices_dict, data_quality, now=None):
     def live(t):
         return open_now and (data_quality.get(t) or {}).get("last_date") == today
     session_live = live("SPY")
+    newest = max((v.get("last_date") or "" for v in data_quality.values() if isinstance(v, dict)), default="")
+
+    def behind(t):   # its last bar is older than the other funds': a failed fetch left it a bar back
+        d = (data_quality.get(t) or {}).get("last_date")
+        return bool(d) and d < newest
 
     cache = {}
 
@@ -337,6 +342,10 @@ def add_node_fields(payload, prices_dict, data_quality, now=None):
             used = [node["ticker"]] + ([COMPARE[node["id"]][0]] if node["id"] in COMPARE else [])
             if session_live and not all(live(x) for x in used):
                 extras["prev_value"] = extras["prev_distance"] = None
+            # The same at any hour (the 16:05 and 16:35 computes run before the 17:00 price update): a fund a bar
+            # behind the rest has a "bar before" and a needed move that belong to a session already over.
+            if any(behind(x) for x in used):
+                extras["prev_value"] = extras["prev_distance"] = extras["move"] = None
             node.update(extras)
 
 

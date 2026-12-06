@@ -172,6 +172,18 @@ tape.add_node_fields(pg, pr, dq_gap, FRI_1035)
 check("stale ticker mid-session -> prev null", node(pg, "fr_node_2")["prev_value"] is None
       and node(pg, "fr_node_2")["prev_distance"] is None and node(pg, "fr_node_1")["prev_value"] is not None)
 
+# the same after the close (16:05 / 16:35, before the 17:00 price update): no prev and no move for the fund a bar behind
+ph = payload_for(pr)
+tape.add_node_fields(ph, pr, dq_gap, ET.localize(datetime(2026, 12, 4, 16, 35)))
+check("stale ticker after the close -> prev + move null, the rest untouched",
+      node(ph, "fr_node_2")["prev_value"] is None and node(ph, "fr_node_2")["move"] is None
+      and node(ph, "fr_node_1")["prev_value"] is not None and node(pg, "fr_node_2")["move"] is None,
+      (node(ph, "fr_node_2").get("move"), node(ph, "fr_node_1").get("prev_value")))
+pw = payload_for(pr)
+tape.add_node_fields(pw, pr, DQ_LIVE, ET.localize(datetime(2026, 12, 4, 16, 35)))
+check("every fund on the same bar after the close -> prev + move sent", node(pw, "fr_node_2")["prev_value"] is not None
+      and node(pw, "fr_node_2")["move"] is not None)
+
 n = node(p_live, "fr_node_2")
 check("prev_value = RSI one bar earlier", n["prev_value"] == round(calculate_rsi_sma(pr["QQQ"][:-1], 10), 2))
 check("prev_distance sign = value - threshold", n["prev_distance"] == round(calculate_rsi_sma(pr["QQQ"][:-1], 10) - 79, 2))
