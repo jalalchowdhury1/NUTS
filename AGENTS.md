@@ -306,6 +306,9 @@ compromised.** Owner must:
      Composer trades (~15:46). It lives on the mini, not EventBridge: the `claude-ops` AWS
      user has no `events:*` rights. Mini off = no 15:44 run (the 15:35 one still stands).
      Log: `~/Library/Logs/nuts-compute-344.log`.
+     It passes `--cli-read-timeout 130` (6 Dec 2026): the CLI's 60 s default gave up on a slow compute and
+     retried, which started a second one. The fleet's NUTS row (github-notion-sync `probe_nuts`) reds when
+     none of the last 3 closes carries a 3:44 PM read, when the tape stalls, or when `closes` stops growing.
    - `nuts-update-prices`: `cron(0 21 ? * MON-FRI *)` — 21:00 UTC (17:00 ET) Mon–Fri →
      `{"action":"update_prices"}` → appends today's close to every ticker's S3 CSV.
    EventBridge events are plain dicts with an `"action"` key and **no** `requestContext` —
